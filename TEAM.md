@@ -7,6 +7,6 @@
 
 | Họ tên | Email @vinuni.edu.vn | Mã học viên |
 |---|---|---|
-| Thành viên 1 | | |
-| Thành viên 2 | | |
-| Thành viên 3 |26ai.truongpn@vinuni.edu.vn | 2A202603459|
+| Nguyễn Đức Minh | 26ai.minhnd5@vinuni.edu.vn | 2A202603765 |
+| Nguyễn Trần Anh Khôi | 26ai.khointa@vinuni.edu.vn | 2A202603422 |
+| Phan Trường | 26ai.truongpn@vinuni.edu.vn | 2A202603459 |
