@@ -364,10 +364,20 @@ def update_memory(
             vf["cashier_form_state"]["status"] = "verified_active"
             vf["cashier_form_state"]["value"] = "ready"
 
+    # Cảnh báo và aria-invalid có thể còn hiện sau khi đã điền đủ.
+    # Chỉ tái sử dụng lần kiểm tra đó nếu cùng lỗi và các ô vẫn đầy đủ.
+    signal = [alerts, [r.get("name") for r in refs if isinstance(r, Mapping) and r.get("aria_invalid")]]
+    same_error = memory.get("_form_error_signal") == signal
+    memory["_form_error_signal"] = signal if has_form_controls and (has_alert_now or has_aria_invalid) else None
     is_new_form_error = (
         events["form_rebuilt"]
         or events["alert_appeared"]
-        or (not memory.get("_form_dirty") and has_form_controls and (has_alert_now or has_aria_invalid))
+        or (has_form_controls and (has_alert_now or has_aria_invalid) and (
+            not same_error or (
+                not memory.get("_form_dirty")
+                and not _has_form_refilled(refs, ctx, tried_log, int(memory.get("_form_dirty_action_idx") or 0))
+            )
+        ))
     )
     if is_new_form_error:
         if isinstance(vf, dict):

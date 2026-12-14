@@ -25,7 +25,7 @@ def _close_dialog(snapshot: Snapshot) -> dict[str, Any] | None:
         and r.get("role") == "button"
         and float(r.get("opacity", 1.0) if r.get("opacity") is not None else 1.0) >= 0.05
     ]
-    if len(dlg_btns) == 1:
+    if len(dlg_btns) == 1 and dlg_btns[0].get("name") == "Đóng thông báo":
         btn = dlg_btns[0]
         return {
             "type": "click_ref",
@@ -48,7 +48,21 @@ def _pick_vision_slot(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | 
            for h in (memory.get("unverified_hypotheses") or [])):
         return None
     prompt = str(ctx.get("compressed_prompt") or "")
-    m = _SLOT_RE.search(prompt)
+    block = prompt.partition("<route_and_tools>")[2].partition("</route_and_tools>")[0]
+    try:
+        tools = json.loads(block)
+    except ValueError:
+        return None
+    if not isinstance(tools, dict):
+        return None
+    if (tools.get("visual_triage_shelf_available") is True
+            and (facts.get("drawer_digit") or {}).get("status") == "verified_active"
+            and not snapshot.get("alerts")
+            and not any(r.get("in_dialog") or r.get("name", "").startswith("Cất lại:")
+                        for r in snapshot.get("refs", []))):
+        # Runtime đã lưu nguyên văn lời dặn, hoặc mở lại tờ dặn nếu còn thiếu.
+        return {"type": "visual_triage_shelf", "reason": "Đối chiếu kệ ảnh với lời dặn trước khi mở khóa"}
+    m = _SLOT_RE.match(str(tools.get("vision_shelf_result") or ""))
     if not m:
         return None
     slot = m.group(1)
@@ -214,6 +228,56 @@ def _next_field(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | None:
     return None
 
 
+def _navigate_room(snapshot: Snapshot, context: str, ctx: StepContext) -> dict[str, Any] | None:
+    """Chỉ tự mở đồ vật có nhãn duy nhất. Nhường model khi trạng thái không rõ."""
+    refs = snapshot.get("refs") or []
+    buttons = [r for r in refs if r.get("role") == "button"]
+    if any(r.get("in_dialog") for r in refs):
+        return None
+    if snapshot.get("alerts") or any(r.get("role") in ("textbox", "combobox", "checkbox") for r in refs):
+        return None
+    paths = {
+        "khi_ap": ("Hồ sơ", "Bảng quy chế", "Trạm điều khiển"),
+        "muc_luc": ("Tờ dặn", "Ngăn thẻ", "Đèn bàn"),
+        "thu_ngan": ("Khay ví", "Máy thu ngân"),
+    }
+    path = paths.get(context)
+    if not path or any(r.get("role") == "img" for r in refs):
+        return None
+    memory = ctx.get("memory") or {}
+    log = memory.get("tried_actions_log") or []
+    seen = {a.get("fingerprint") for a in log if a.get("ok") and a.get("gate_verdict") == "ALLOW"}
+    facts = memory.get("verified_facts") or {}
+    closeups = [r for r in buttons if r.get("name", "").startswith("Cất lại:")]
+    if closeups:
+        if len(closeups) != 1:
+            return None
+        target = closeups[0]
+        title = target["name"].split(":", 1)[1].strip()
+        if not title.startswith(path[:-1]):
+            return None
+        if title.startswith("Ngăn thẻ"):
+            pull = [r for r in buttons if r.get("name") == "Kéo ngăn thẻ ra"]
+            if len(pull) == 1:
+                target = pull[0]
+            elif (facts.get("drawer_digit") or {}).get("status") != "verified_active":
+                return None
+        if title.startswith("Khay ví") and not all(
+            (facts.get(k) or {}).get("status") == "verified_active"
+            for k in ("wallet_receiver", "deposit_amount")
+        ):
+            return None
+        return {"type": "click_ref", "ref": target["ref"], "reason": "Thu thập manh mối"}
+    for prefix in path:
+        matches = [r for r in buttons if r.get("region") == "Căn phòng"
+                   and r.get("name", "").startswith(prefix)]
+        if len(matches) != 1 or not matches[0].get("fingerprint"):
+            return None
+        if matches[0]["fingerprint"] not in seen:
+            return {"type": "click_ref", "ref": matches[0]["ref"], "reason": "Mở " + prefix}
+    return None
+
+
 def run_agent_step(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContext,
                    llm_tools: Mapping[str, Callable[..., Any]]) -> dict[str, Any] | None:
     for item in snapshot.get("refs", []):
@@ -230,17 +294,30 @@ def run_agent_step(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContex
         action = _post_submit_action(snapshot, ctx) or _next_field(snapshot, ctx)
         if action:
             return action
+    if not ctx.get("consecutive_failures") and not ctx.get("weak_requested_upgrade"):
+        action = _navigate_room(snapshot, route.get("context_id") or "", ctx)
+        if action:
+            return action
     system = llm_tools["compose_system_prompt"](route.get("context_id"))
     prompt = str(ctx.get("compressed_prompt") or "")
     for attempt in range(3):
         user_text = prompt if attempt == 0 else (prompt + "\nPhản hồi trước không hợp lệ. Chỉ trả một đối tượng JSON hành động có type hợp lệ.")
-        response = llm_tools["call_chat"](
-            system_prompt=system, user_text=user_text,
-            model=str(route.get("model") or ""),
-            reasoning_effort=str(route.get("reasoning_effort") or "default"),
-            max_output_tokens=route.get("max_output_tokens"), temperature=route.get("temperature"),
-            send_image=bool(route.get("send_image") and not route.get("use_visual_decision")),
-        )
+        limit = route.get("max_output_tokens")
+        if attempt and limit:
+            limit = max(limit, 1024)
+        try:
+            response = llm_tools["call_chat"](
+                system_prompt=system, user_text=user_text,
+                model=str(route.get("model") or ""),
+                reasoning_effort=str(route.get("reasoning_effort") or "default"),
+                max_output_tokens=limit, temperature=route.get("temperature"),
+                send_image=bool(route.get("send_image") and not route.get("use_visual_decision")),
+            )
+        except RuntimeError as exc:
+            # Runtime có thể báo lỗi JSON trước khi trả parsed. Giữ nguyên lỗi hạ tầng.
+            if not str(exc).startswith("JSON không hợp lệ từ "):
+                raise
+            continue
         parsed = response.get("parsed") if isinstance(response, Mapping) else None
         if isinstance(parsed, Mapping) and isinstance(parsed.get("type"), str) and parsed["type"] in _VALID_TYPES:
             return dict(parsed)

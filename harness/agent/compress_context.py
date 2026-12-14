@@ -113,7 +113,7 @@ def _slim_refs(value: Any) -> Any:
             continue
         entry: dict[str, Any] = {}
         for k, v in r.items():
-            if v == "" or v is False:
+            if v == "" or (v is False and k != "checked"):
                 continue
             if k == "checked" and v is None:
                 continue
@@ -148,14 +148,19 @@ def compress_context(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepCont
     result = _replace_block(result, "<verified_facts>\n", "\n</verified_facts>", _json_pack(_slim_verified_facts))
     result = _replace_block(result, "<unverified_hypotheses>\n", "\n</unverified_hypotheses>", _slim_unverified)
     result = _replace_block(result, "<route_and_tools>\n", "\n</route_and_tools>", _json_pack(_slim_route_tools))
-    result = _replace_block(result, "visible_text:\n", "\n\ninteractive_refs:", _compact_visible_text)
+    names = {r.get("name") for r in snapshot.get("refs", []) if isinstance(r, Mapping)}
+
+    def compact_page(body: str) -> str:
+        return _compact_visible_text("\n".join(line for line in body.splitlines() if line.strip() not in names))
+
+    result = _replace_block(result, "visible_text:\n", "\n\ninteractive_refs:", compact_page)
     result = _replace_block(result, "interactive_refs:\n", "\n</current_snapshot>", _json_pack(_slim_refs))
 
     history = "Lịch sử hành động gần nhất trong phòng:\n"
     before, marker, tail = result.partition(history)
     if marker and "\n</room_context>" in tail:
         lines, end, rest = tail.partition("\n</room_context>")
-        result = before + marker + "\n".join(lines.splitlines()[-4:]) + end + rest
+        result = before + marker + "\n".join(lines.splitlines()[-3:]) + end + rest
 
     if len(result) > 60000:
         head, sep, refs = result.rpartition("\ninteractive_refs:\n")

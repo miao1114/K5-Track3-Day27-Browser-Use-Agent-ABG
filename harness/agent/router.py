@@ -43,6 +43,9 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     escalate = failures >= 2 or bool(ctx.get("weak_requested_upgrade"))
     needs_strong = (not has_dialog) and (
         has_alert
+        or otp or bool(ctx.get("submit_count"))
+        or any(r.get("aria_invalid") or r.get("role") in ("combobox", "checkbox") for r in refs)
+        or any(term in labels for term in ("thanh toán cọc", "biên lai", "xác nhận", "số tiền cọc"))
         or has_post_submit
         or failures >= 1
         or (context == "khi_ap" and has_combobox)
@@ -51,7 +54,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
 
     if escalate:
         model = "gemini-3.8-flash"
-        effort = "low"
+        effort = "medium"
         max_tokens = 1024
         reason = "nâng bậc sau lỗi"
     elif needs_strong:
