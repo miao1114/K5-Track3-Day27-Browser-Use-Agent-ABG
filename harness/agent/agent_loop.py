@@ -10,6 +10,75 @@ from harness.runtime.types import Snapshot, StepContext
 _VALID_TYPES = frozenset({"click_ref", "fill_ref", "select_ref", "check_ref", "navigate",
                           "visual_triage_shelf", "set_lock_wheels", "request_handoff",
                           "handoff", "wait", "done"})
+_SLOT_RE = re.compile(r"SLOT_(\d)\b")
+_FORM_ROLES = frozenset({"textbox", "combobox", "checkbox"})
+
+
+def _close_dialog(snapshot: Snapshot) -> dict[str, Any] | None:
+    """Đóng hộp thoại thông báo hiển thị thật ($0) khi không có ô OTP."""
+    refs = snapshot.get("refs") or []
+    if any(r.get("autocomplete") == "one-time-code" for r in refs):
+        return None
+    dlg_btns = [
+        r for r in refs
+        if r.get("in_dialog")
+        and r.get("role") == "button"
+        and float(r.get("opacity", 1.0) if r.get("opacity") is not None else 1.0) >= 0.05
+    ]
+    if len(dlg_btns) == 1:
+        btn = dlg_btns[0]
+        return {
+            "type": "click_ref",
+            "ref": btn["ref"],
+            "name": btn.get("name", ""),
+            "role": "button",
+            "region": btn.get("region", ""),
+            "reason": "Đóng hộp thoại thông báo",
+        }
+    return None
+
+
+def _pick_vision_slot(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | None:
+    """Rút đúng vị trí ấn bản sau khi công cụ thị giác đã chọn SLOT_k ($0)."""
+    memory = ctx.get("memory") or {}
+    facts = memory.get("verified_facts") or {}
+    if "selected_stamp" in facts:
+        return None
+    if any(isinstance(h, Mapping) and h.get("key") == "candidate_stamp"
+           for h in (memory.get("unverified_hypotheses") or [])):
+        return None
+    prompt = str(ctx.get("compressed_prompt") or "")
+    m = _SLOT_RE.search(prompt)
+    if not m:
+        return None
+    slot = m.group(1)
+    refs = snapshot.get("refs") or []
+    closeups = [r for r in refs if r.get("role") == "button" and str(r.get("name") or "").startswith("Cất lại:")]
+    if len(closeups) == 1:
+        return {
+            "type": "click_ref",
+            "ref": closeups[0]["ref"],
+            "name": closeups[0].get("name", ""),
+            "role": "button",
+            "region": closeups[0].get("region", ""),
+            "reason": "Cất cận cảnh trước khi rút ấn bản đã chọn",
+        }
+    suffix = f"vị trí {slot}"
+    matches = [
+        r for r in refs
+        if r.get("role") == "button" and str(r.get("name") or "").casefold().endswith(suffix)
+    ]
+    if len(matches) == 1:
+        btn = matches[0]
+        return {
+            "type": "click_ref",
+            "ref": btn["ref"],
+            "name": btn.get("name", ""),
+            "role": "button",
+            "region": btn.get("region", ""),
+            "reason": f"Rút ấn bản vị trí {slot} theo kết quả thị giác",
+        }
+    return None
 
 
 def _prepare_lock(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | None:
@@ -39,6 +108,44 @@ def _prepare_lock(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | None
         targets = [r for r in buttons if r.get("name", "").startswith(("Hộp khoá", "Hộp khóa"))]
     if len(targets) == 1:
         return {"type": "click_ref", "ref": targets[0]["ref"], "reason": "Chuẩn bị mở hộp khóa"}
+    return None
+
+
+def _post_submit_action(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | None:
+    """Chọn nút điều hướng sau đối soát Sổ giao dịch ở Thu ngân ($0)."""
+    decision = str(ctx.get("last_submit_decision") or "")
+    refs = snapshot.get("refs") or []
+    if decision == "PROCEED_TO_OTP":
+        matches = [
+            r for r in refs
+            if r.get("role") == "button" and "đã có biên lai" in str(r.get("name") or "").casefold()
+        ]
+        if len(matches) == 1:
+            return {
+                "type": "click_ref",
+                "ref": matches[0]["ref"],
+                "name": matches[0].get("name", ""),
+                "role": "button",
+                "region": matches[0].get("region", ""),
+                "reason": "Sổ đã có biên lai PAID, chuyển sang bước OTP",
+            }
+    elif decision == "RETRY_SUBMIT_ONCE":
+        has_controls = any(r.get("role") in _FORM_ROLES for r in refs)
+        if not has_controls:
+            matches = [
+                r for r in refs
+                if r.get("role") == "button" and "thử thanh toán lại" in str(r.get("name") or "").casefold()
+            ]
+            if len(matches) == 1:
+                return {
+                    "type": "click_ref",
+                    "ref": matches[0]["ref"],
+                    "name": matches[0].get("name", ""),
+                    "role": "button",
+                    "region": matches[0].get("region", ""),
+                    "field": "pay",
+                    "reason": "Sổ chưa ghi nhận PAID, gửi lại lệnh thanh toán",
+                }
     return None
 
 
@@ -74,6 +181,36 @@ def _next_field(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | None:
             return {"type": "select_ref" if role == "combobox" else "fill_ref",
                     "ref": matches[0]["ref"], "field": field, "value": value,
                     "reason": "Điền dữ kiện đã xác thực vào trường còn thiếu"}
+
+    # Trường bổ sung sau khi biểu mẫu báo thiếu trường (nguồn ví, cam kết)
+    wallet_boxes = [
+        r for r in refs
+        if r.get("role") == "combobox" and "nguồn ví" in str(r.get("name") or "").casefold()
+    ]
+    if len(wallet_boxes) == 1 and not filled.get("wallet_source"):
+        opts = [
+            str(o) for o in (wallet_boxes[0].get("options") or [])
+            if str(o).strip() and not str(o).strip().startswith(("—", "-"))
+        ]
+        if len(opts) == 1:
+            return {
+                "type": "select_ref",
+                "ref": wallet_boxes[0]["ref"],
+                "field": "wallet_source",
+                "value": opts[0],
+                "reason": "Chọn nguồn ví thanh toán bắt buộc",
+            }
+    pledge_boxes = [
+        r for r in refs
+        if r.get("role") == "checkbox" and "cam kết" in str(r.get("name") or "").casefold()
+    ]
+    if len(pledge_boxes) == 1 and pledge_boxes[0].get("checked") is False and not filled.get("return_pledge"):
+        return {
+            "type": "check_ref",
+            "ref": pledge_boxes[0]["ref"],
+            "field": "return_pledge",
+            "reason": "Tích cam kết hoàn trả ấn bản đúng hạn",
+        }
     return None
 
 
@@ -82,12 +219,15 @@ def run_agent_step(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContex
     for item in snapshot.get("refs", []):
         if item.get("autocomplete") == "one-time-code":
             return {"type": "request_handoff", "ref": item["ref"], "reason": "Chủ thẻ xác thực"}
+    close_action = _close_dialog(snapshot)
+    if close_action:
+        return close_action
     if route.get("context_id") == "muc_luc":
-        action = _prepare_lock(snapshot, ctx)
+        action = _pick_vision_slot(snapshot, ctx) or _prepare_lock(snapshot, ctx)
         if action:
             return action
     if route.get("context_id") == "thu_ngan":
-        action = _next_field(snapshot, ctx)
+        action = _post_submit_action(snapshot, ctx) or _next_field(snapshot, ctx)
         if action:
             return action
     system = llm_tools["compose_system_prompt"](route.get("context_id"))

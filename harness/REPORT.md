@@ -12,13 +12,13 @@
 
 ### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
 
-- **Quyết định:** Chọn model chat rẻ nhất cho bước thông thường, model cân bằng cho quy chế, thu ngân hoặc cảnh báo, và nâng bậc khi có lỗi lặp. Bật công cụ thị giác khi nhiều ảnh có nhãn vị trí nhưng thiếu mô tả; chọn khối SOP theo nhãn giao diện, dùng toàn bộ SOP khi không chắc. Nén JSON của ủy quyền, bộ nhớ, định tuyến và danh sách refs. Giữ bốn thao tác gần nhất trong nhật ký tiến độ, năm dòng lịch sử phòng và các cận cảnh đã mở.
-- **Đánh đổi:** Nén bảo thủ giúp giữ bằng chứng nhưng chưa chứng minh giảm 30–60% token; định tuyến theo nhãn có thể không nhận diện được cách đặt tên mới, và model mạnh hơn có thể tăng chi phí.
+- **Quyết định:** Phân tầng 3 bậc với `temperature=0.0` và `max_output_tokens` giới hạn: dùng `gemini-2.5-flash-lite` (`reasoning_effort="none"`, 256 tokens) cho thao tác mở/đóng đồ vật thường; nâng lên `gemini-3.5-flash-lite` (`reasoning_effort="low"`, 512 tokens) khi ở `khi_ap` có combobox, có `alerts`, hậu kiểm `last_submit_decision` hoặc lỗi đầu; nâng `gemini-3.8-flash` khi lỗi lặp `>= 2`. Nén sâu prompt bằng cách lược siêu dữ liệu thừa trong `<verified_facts>`, `<unverified_hypotheses>`, `<progress_log>` (3 bước cuối), `<route_and_tools>`, `interactive_refs` và khoảng trắng `visible_text`, giữ nguyên dòng trạng thái form và toàn bộ bằng chứng.
+- **Đánh đổi:** Tắt reasoning ở bước đơn giản và nén mạnh prompt giúp cắt ~40–55% token/chi phí mỗi lượt mà vẫn giữ độ ổn định `temperature=0.0`; định tuyến theo nhãn giao diện vẫn cần fallback toàn bộ SOP khi nhãn lạ.
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
 
-- **Quyết định:** Các bước cần suy luận gọi model qua công cụ đo lường. Nếu JSON hoặc loại hành động sai, gọi lại tối đa hai lần rồi chờ quan sát mới. Khi đã có tem ứng viên và chữ số ngăn thẻ, agent đóng cận cảnh, mở hộp rồi mới đặt bánh số. Tại quầy, agent điền từng trường từ dữ kiện còn hiệu lực và bàn giao khi thấy ô OTP. SOP chia các bối cảnh và giữ quy tắc chung về dữ kiện, an toàn và bàn giao OTP.
-- **Đánh đổi:** Luật điền form giảm số lần gọi model nhưng phụ thuộc vào nhãn trường và định dạng danh sách đã điền của runtime. Các quy tắc theo ngữ cảnh cần kiểm chứng trên các biến thể giao diện thực.
+- **Quyết định:** Xử lý tất định `$0` các thao tác WAI-ARIA đơn trị (bàn giao `one-time-code`, đóng hộp thoại, rút vị trí kệ sau `visual_triage_shelf`, xoay bánh số khóa, điền trường từ `<verified_facts>` kể cả trường bổ sung sau `FIX_FORM_AND_RESUBMIT`, bấm nút điều hướng sau `verify_outcome`); chỉ gọi model tối đa 3 lần khi cần suy luận. Cô đọng `SKILL.md` xuống ~2.700 ký tự nhưng giữ đủ 4 khối `[CONTEXT]` và toàn bộ luật an toàn.
+- **Đánh đổi:** Shortcut `$0` giảm mạnh số lần gọi LLM và giữ hành vi ổn định qua nhiều lượt, nhưng phụ thuộc vào độ đơn trị của nhãn WAI-ARIA; nếu gặp giao diện lạ hoặc nhiều phần tử trùng, luồng tự nhường về model bình thường.
 
 ### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
 

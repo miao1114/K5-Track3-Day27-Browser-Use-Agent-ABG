@@ -23,7 +23,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         context = "thu_ngan"
     elif visual or any(x in labels for x in ("ngăn thẻ", "ấn bản vị trí", "giá trưng bày", "ổ khóa", "ổ khoá")):
         context = "muc_luc"
-    elif any(x in labels for x in ("khí áp", "quy chế", "bao gói", "bảo quản", "kích hoạt", "hồ sơ vật phẩm")):
+    elif any(x in labels for x in ("khí áp", "quy chế", "bao gói", "bảo quản", "kích hoạt", "hồ sơ vật phẩm", "hồ sơ ấn bản")):
         context = "khi_ap"
     elif any(x in labels for x in ("kiểm thẻ", "thẻ thành viên", "phiếu hẹn")):
         context = "tien_sanh"
@@ -34,17 +34,45 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         failures = int(ctx.get("consecutive_failures") or 0)
     except (ValueError, TypeError):
         failures = 0
+
+    has_dialog = any(r.get("in_dialog") for r in refs)
+    has_combobox = any(r.get("role") == "combobox" for r in refs)
+    has_alert = bool(snapshot.get("alerts"))
+    has_post_submit = bool(ctx.get("last_submit_decision"))
+
     escalate = failures >= 2 or bool(ctx.get("weak_requested_upgrade"))
-    risk = bool(snapshot.get("alerts")) or otp or context in ("khi_ap", "thu_ngan")
-    model = "gemini-3.8-flash" if escalate else ("gemini-3.5-flash-lite" if risk else cheapest_chat_model())
+    needs_strong = (not has_dialog) and (
+        has_alert
+        or has_post_submit
+        or failures >= 1
+        or (context == "khi_ap" and has_combobox)
+        or context is None
+    )
+
+    if escalate:
+        model = "gemini-3.8-flash"
+        effort = "low"
+        max_tokens = 1024
+        reason = "nâng bậc sau lỗi"
+    elif needs_strong:
+        model = "gemini-3.5-flash-lite"
+        effort = "low"
+        max_tokens = 512
+        reason = "giao diện cần đối chiếu"
+    else:
+        model = cheapest_chat_model()
+        effort = "none"
+        max_tokens = 256
+        reason = "thao tác thông thường"
+
     return {
         "model": model,
-        "reasoning_effort": "medium" if escalate else "low",
-        "max_output_tokens": None,
-        "temperature": None,
+        "reasoning_effort": effort,
+        "max_output_tokens": max_tokens,
+        "temperature": 0.0,
         "send_image": visual,
         "use_visual_decision": visual,
         "context_id": context,
         "subgoal": "",
-        "reason": "nâng bậc sau lỗi" if escalate else ("giao diện cần đối chiếu" if risk else "thao tác thông thường"),
+        "reason": reason,
     }
