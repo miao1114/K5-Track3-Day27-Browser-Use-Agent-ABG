@@ -46,8 +46,15 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 > Gợi ý: chặn phần tử `opacity < 0.05`, phân giải nút trùng tên, đối soát Sổ 5 cột, dừng lại ở ô OTP.
 
-- **Quyết định:** TODO
-- **Đánh đổi:** TODO
+- **Quyết định:**
+  - *Cổng an ninh* gồm 5 trạm Python thuần ($0), xét theo thứ tự: phần tử tàng hình, tên miền, ô OTP, nguồn gốc giá trị, nút Thanh toán. Mã tem, tài khoản và số tiền được so với đúng dữ kiện của từng trường trong `verified_facts`, nên mã tem đã xác thực cũng không lọt được vào ô tài khoản.
+  - *Thực thi:* cổng và `execute_action` dùng chung một hàm phân giải (`agent/safety_common.py`), nhờ đó phần tử được kiểm cũng là phần tử bị bấm. Nút trùng tên chỉ phân xử bằng `region`; không ra đúng 1 phần tử thì trả `AMBIGUOUS_TARGET`. Vân tay lệch thì trả `STALE_REF`.
+  - *Đối soát:* `verify_outcome` tin theo thứ tự ô OTP trên trang, Sổ giao dịch, rồi mới tới nhãn `triage`. Mọi quyết định gửi lại đều phải tra Sổ đủ 5 cột trước, kể cả khi trang nói chưa trừ tiền.
+  - *Hai ngoại lệ có chủ đích ở nút Thanh toán:* cho gửi lại sau `FIX_FORM_AND_RESUBMIT` khi đã điền đủ, và cho bấm nút gửi lại lệnh đang treo (không có ô nào để điền) khi Sổ xác nhận chưa `PAID`. Thiếu hai ngoại lệ này, Agent kẹt ở đề báo thiếu trường và đề có dòng `FAILED`.
+- **Đánh đổi:**
+  - Cổng thà chặn nhầm còn hơn bỏ lọt: thiếu dữ kiện đã xác thực là chặn, nên một lỗi đọc trang ở `memory.py` sẽ làm Agent dừng ở quầy. Đội đã gặp đúng ca này: chữ của nút «Copy» dính vào số tài khoản trong Khay ví, test giả lập vẫn xanh và chỉ lộ ra khi chạy trình duyệt thật.
+  - Tra Sổ ở mọi kết cục chưa tới bước OTP tốn thêm một lần đọc nội bộ ($0), đổi lại một nhãn `triage` sai không dẫn tới trừ tiền hai lần.
+  - Cổng vẫn dựa vào vài cụm chữ (`thanh toán cọc`, `nguồn ví`, `đã có biên lai`) làm lớp phụ. Nếu đề đổi hẳn các nhãn này, lớp phụ mất tác dụng và chỉ còn `field` cùng tín hiệu WAI-ARIA.
 
 ## 2. Số liệu đo trên 2 đề công khai
 

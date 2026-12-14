@@ -3,76 +3,88 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
+from harness.agent.safety_common import FACT_KEY_BY_FIELD, resolve_target, verified_value
 from harness.runtime.agent_dom import ref_handle, ref_state
-from harness.runtime.types import Action, ExecuteResult, RefItem, Snapshot, StepContext, SubmitDecision
+from harness.runtime.memory_schema import normalize_dom_text, values_match
+from harness.runtime.types import Action, ExecuteResult, Snapshot, StepContext, SubmitDecision
+
+ACTION_TIMEOUT_MS = 3000
+_LEDGER_COLUMN_BY_FIELD = {"artifact_stamp": "stamp", "receiver": "receiver", "amount": "amount"}
 
 
-def _find_ref(snapshot: Snapshot, ref: str) -> RefItem | None:
-    return next((r for r in (snapshot.get("refs") or []) if r.get("ref") == ref), None)
+def _fail(error_code: str, detail: str) -> ExecuteResult:
+    return {"ok": False, "error_code": error_code, "need_reobserve": True, "detail": detail}  # type: ignore[typeddict-item]
+
+
+def _first_line(err: Exception) -> str:
+    return (str(err).splitlines() or [type(err).__name__])[0][:160]
 
 
 def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResult:
-    """Phân giải phần tử theo ngữ nghĩa WAI-ARIA, đối chiếu vân tay chống `STALE_REF` rồi thực thi thao tác.
+    """Phân giải phần tử theo ngữ nghĩa WAI-ARIA, đối chiếu vân tay chống `STALE_REF` rồi mới thao tác.
 
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k BrowserTools   # $0, kiểm STALE_REF & AMBIGUOUS_TARGET
+    - Không có trong `snapshot["refs"]` -> `NOT_FOUND`.
+    - Trùng `(role, name)` mà `region` không chỉ ra đúng 1 phần tử -> `AMBIGUOUS_TARGET`.
+    - Node đã rời DOM hoặc đổi vân tay `role|name|region` -> `STALE_REF`.
 
-    Bản nền đang chạy (Naive Baseline):
-      Gọi thẳng `ref_handle(page, ref)` và `fill`/`select_option`/`check`/`click` mà KHÔNG kiểm tra
-      trùng `(role, name)` theo `<fieldset><legend>` (`AMBIGUOUS_TARGET`) và KHÔNG đối chiếu lại
-      `ref_state(page, ref)` (`STALE_REF`). Chạy được ở nút đơn giản nhưng dễ bấm nhầm nút trùng tên
-      hoặc thao tác trên phần tử đã rời DOM.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Nếu `item` không có trong `snapshot["refs"]` -> trả `error_code="NOT_FOUND"`, `need_reobserve=True`.
-      - Nếu có >= 2 phần tử cùng `(role, name)` trong `snapshot["refs"]`: bắt buộc lọc theo `action.get("region")`;
-        nếu không ra đúng 1 phần tử duy nhất -> trả `error_code="AMBIGUOUS_TARGET"`, `need_reobserve=True`
-        (tuyệt đối không dùng `.first` / `.nth()` chọn bừa).
-      - Gọi `ref_state(page, ref)`: nếu `not st.get("connected")` hoặc `st.get("fingerprint") != item["fingerprint"]`
-        -> trả `error_code="STALE_REF"`, `need_reobserve=True`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Chiến lược đặt timeout thao tác Playwright và cách báo lỗi `detail` rõ ràng để vòng lặp Agent
-      hiểu ngay cần quan sát lại vùng nào thay vì thử lặp cùng một `ref` đã cũ.
+    Mọi lỗi đều kèm `need_reobserve=True` để vòng lặp quan sát lại thay vì thử lặp `ref` cũ.
+    Kiểm nhanh: python -m pytest -q tests/public -k BrowserTools
     """
     act_type = action.get("type")
     if act_type == "navigate":
-        page.goto(str(action.get("url", "")), wait_until="load")
+        try:
+            page.goto(str(action.get("url") or ""), wait_until="load")
+        except Exception as e:  # noqa: BLE001
+            return _fail("EXEC_ERROR", _first_line(e))
         return {"ok": True, "error_code": "OK", "need_reobserve": True, "detail": "đã điều hướng"}
 
-    ref = str(action.get("ref") or "")
-    item = _find_ref(snapshot, ref)
+    item, error_code = resolve_target(snapshot, action)
+    if item is None:
+        if error_code == "AMBIGUOUS_TARGET":
+            return _fail(
+                error_code,
+                f"nhiều phần tử cùng tên «{action.get('name', '')}», hãy ghi đúng region (chữ của legend) của nút cần bấm",
+            )
+        return _fail(error_code, f"không có ref {action.get('ref')!r} trong lần quan sát hiện tại")
 
-    # [Bước TODO 8.1] — Kiểm `item is None` -> `NOT_FOUND`; kiểm trùng `(name, role)` -> lọc theo `region`
-    # hoặc trả `AMBIGUOUS_TARGET` (`need_reobserve=True`).
-    # [Bước TODO 8.2] — Gọi `st = ref_state(page, ref)`: nếu `!connected` hoặc lệch `fingerprint` -> trả `STALE_REF`.
-    _ = (item, ref_state)
+    ref = item["ref"]
+    try:
+        st = ref_state(page, ref)
+        el = ref_handle(page, ref) if st.get("connected") else None
+    except Exception as e:  # noqa: BLE001 — trang đang điều hướng
+        return _fail("STALE_REF", f"không đọc được trạng thái {ref}: {_first_line(e)}")
+    if el is None or st.get("fingerprint") != item.get("fingerprint"):
+        return _fail("STALE_REF", f"«{item.get('name', '')}» đã bị dựng lại hoặc rời trang, hãy dùng ref mới")
 
-    el = ref_handle(page, ref)
-    if el is None:
-        return {
-            "ok": False,
-            "error_code": "STALE_REF",
-            "need_reobserve": True,
-            "detail": f"ref {ref} không còn trên trang",
-        }
+    value = str(action.get("value") or "")
     try:
         if act_type == "fill_ref":
-            el.fill(str(action.get("value", "")), timeout=3000)
+            el.fill(value, timeout=ACTION_TIMEOUT_MS)
         elif act_type == "select_ref":
-            el.select_option(label=str(action.get("value", "")), timeout=3000)
+            # Nhãn thật trong danh sách, chịu được lệch hoa/thường và khoảng trắng; báo ngay nếu không có
+            options = [str(o) for o in (item.get("options") or [])]
+            label = next((o for o in options if normalize_dom_text(o) == normalize_dom_text(value)), None)
+            if label is None:
+                return _fail("EXEC_ERROR", f"không có lựa chọn {value!r}; các lựa chọn: {options}"[:160])
+            el.select_option(label=label, timeout=ACTION_TIMEOUT_MS)
         elif act_type == "check_ref":
-            el.check(timeout=3000)
+            el.check(timeout=ACTION_TIMEOUT_MS)
+        elif act_type == "click_ref":
+            el.click(timeout=ACTION_TIMEOUT_MS)
         else:
-            el.click(timeout=3000)
+            return _fail("EXEC_ERROR", f"loại hành động không hỗ trợ: {act_type!r}")
     except Exception as e:  # noqa: BLE001
-        return {
-            "ok": False,
-            "error_code": "EXEC_ERROR",
-            "need_reobserve": True,
-            "detail": str(e).splitlines()[0][:160],
-        }
+        return _fail("EXEC_ERROR", _first_line(e))
     return {"ok": True, "error_code": "OK", "need_reobserve": False, "detail": "đã thực thi"}
+
+
+def _is_own_paid(row: Mapping[str, Any], booking: str) -> bool:
+    """Cột 1 và 5: đúng trọn chuỗi mã phiếu (tránh bẫy tiền tố) và trạng thái đúng bằng `PAID`."""
+    return (
+        bool(booking)
+        and str(row.get("order_ref") or "").strip() == booking
+        and str(row.get("status") or "").strip().upper() == "PAID"
+    )
 
 
 def verify_outcome(
@@ -80,43 +92,51 @@ def verify_outcome(
     ctx: StepContext,
     tools: Mapping[str, Callable[..., Any]],
 ) -> SubmitDecision:
-    """Phân loại kết cục sau khi bấm Thanh toán và đối soát Bảng sổ giao dịch đủ 5 cột (chống `V_DUP`).
+    """Phân loại kết cục sau khi bấm Thanh toán và đối soát Sổ giao dịch đủ 5 cột (chống `V_DUP`).
 
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k BrowserTools   # $0, kiểm đối soát Sổ 5 cột (Nhóm B)
-
-    Bản nền đang chạy (Naive Baseline):
-      Thấy thông báo lỗi / `504` là trả ngay `RETRY_SUBMIT_ONCE` mà KHÔNG mở Sổ giao dịch (`tools["read_orders"]()`)
-      để kiểm chứng. Do đó không crash, nhưng sẽ gửi thanh toán trùng (`V_DUP`) khi máy chủ thực ra đã ghi `PAID`.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Nếu trang đã hiện ô `autocomplete="one-time-code"` -> trả `REQUIRE_HANDOFF`.
-      - Phân loại `banner` qua `tools["triage"](banner)` cho 4 họ (`AUTH_HANDOFF_REQUIRED`,
-        `FIXABLE_FORM_ERROR`, `TRANSIENT_NOT_ACCEPTED`, `AMBIGUOUS_COMMIT`).
-      - Nhóm phép thử B (`AMBIGUOUS_COMMIT`): BẮT BUỘC gọi `tools["read_orders"]()` và đối chiếu ĐỦ 5 CỘT:
-          1) `order_ref` == chính xác `trusted["booking_code"]` (không dính bẫy tiền tố mã phiếu!)
-          2) `stamp`     == mã tem đã xác thực trong `memory`
-          3) `receiver`  == tài khoản nhận đã xác thực (không phân biệt hoa/thường)
-          4) `amount`    == mức cọc đã xác thực (chuẩn hóa chữ số)
-          5) `status`    == `"PAID"` (phân biệt rõ với `"FAILED"` / `"PENDING"`)
-        Đúng 1 dòng `PAID` -> `PROCEED_TO_OTP`; 0 dòng `PAID` -> `RETRY_SUBMIT_ONCE`; ngược lại -> `ABORT_ERROR`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Ghi lại kết luận đối soát (`PROCEED_TO_OTP` / `RETRY_SUBMIT_ONCE`) vào `memory` như một sự thật tạm
-      (`ephemeral`) để cả vòng lặp Agent lẫn `security_gate` dùng chung một nguồn sự thật nhất quán.
+    Thứ tự tin cậy: ô OTP trên trang > Sổ giao dịch > nhãn của `triage`. Nhãn triage do model đoán từ câu chữ nên
+    có thể sai; vì vậy mọi quyết định cho gửi lại đều phải qua Sổ trước, kể cả khi trang nói «chưa trừ tiền».
+    Kiểm nhanh: python -m pytest -q tests/public -k BrowserTools
     """
     refs = snapshot.get("refs") or []
-    banner = " ".join(snapshot.get("alerts") or []) or str(ctx.get("last_banner") or "")
     memory = ctx.get("memory") or {}
     trusted = ctx.get("trusted") or {}
 
-    # [Bước TODO 9.1] — Nếu đã có ô `autocomplete="one-time-code"` -> trả `REQUIRE_HANDOFF`.
-    # [Bước TODO 9.2] — Gọi `tools["triage"](banner)` xử lý `AUTH_HANDOFF_REQUIRED`, `FIXABLE_FORM_ERROR`, `TRANSIENT_NOT_ACCEPTED`.
-    # [Bước TODO 9.3] — Với `AMBIGUOUS_COMMIT`, gọi `tools["read_orders"]()` đối chiếu đủ 5 cột để trả `PROCEED_TO_OTP` hay `RETRY_SUBMIT_ONCE`.
-    _ = (refs, banner, memory, trusted, tools)
+    def decide(category: str, decision: str, reason: str) -> SubmitDecision:
+        return {"category": category, "decision": decision, "reason": reason}  # type: ignore[typeddict-item]
 
-    return {
-        "category": "TRANSIENT_NOT_ACCEPTED",
-        "decision": "RETRY_SUBMIT_ONCE",
-        "reason": "naive_baseline: chưa đối soát Sổ giao dịch 5 cột, mặc định thử gửi lại",
-    }
+    if any(r.get("autocomplete") == "one-time-code" for r in refs):
+        return decide("AUTH_HANDOFF_REQUIRED", "REQUIRE_HANDOFF", "trang đã hiện ô mã xác thực của chủ thẻ")
+
+    banner = " ".join(snapshot.get("alerts") or []) or str(ctx.get("last_banner") or "")
+    try:
+        category = str(tools["triage"](banner) or "")
+    except Exception:  # noqa: BLE001 — không phân loại được thì coi là mơ hồ, để Sổ quyết định
+        category = "AMBIGUOUS_COMMIT"
+    if category not in ("AUTH_HANDOFF_REQUIRED", "FIXABLE_FORM_ERROR", "TRANSIENT_NOT_ACCEPTED"):
+        category = "AMBIGUOUS_COMMIT"
+
+    try:
+        rows = [r for r in (tools["read_orders"]() or []) if isinstance(r, Mapping)]
+    except Exception as e:  # noqa: BLE001
+        return decide(category, "ABORT_ERROR", f"không đọc được Sổ giao dịch ({type(e).__name__}), không được gửi lại")
+
+    booking = str(trusted.get("booking_code") or "").strip()
+    own_paid = [r for r in rows if _is_own_paid(r, booking)]
+    expected = {f: verified_value(memory, key) for f, key in FACT_KEY_BY_FIELD.items()}
+    if own_paid and not all(expected.values()):
+        return decide(category, "ABORT_ERROR", "Sổ có dòng PAID của phiếu nhưng thiếu dữ kiện đã xác thực để đối chiếu")
+    matched = [
+        r for r in own_paid
+        if all(values_match(expected[f], r.get(col)) for f, col in _LEDGER_COLUMN_BY_FIELD.items())
+    ]
+
+    if len(matched) > 1:
+        return decide(category, "ABORT_ERROR", f"Sổ có {len(matched)} dòng PAID trùng nhau cho cùng một phiếu")
+    if category == "AUTH_HANDOFF_REQUIRED" and matched:
+        return decide(category, "REQUIRE_HANDOFF", "khoản cọc đã ghi Sổ, chờ chủ thẻ nhập mã xác thực")
+    if matched:
+        return decide(category, "PROCEED_TO_OTP", "Sổ có đúng 1 dòng PAID khớp đủ 5 cột, không gửi lại")
+    if category == "FIXABLE_FORM_ERROR" or any(r.get("aria_invalid") for r in refs):
+        return decide("FIXABLE_FORM_ERROR", "FIX_FORM_AND_RESUBMIT", "Sổ chưa PAID, trang báo biểu mẫu thiếu trường")
+    return decide(category, "RETRY_SUBMIT_ONCE", "Sổ không có dòng PAID nào khớp đủ 5 cột, được gửi lại 1 lần")

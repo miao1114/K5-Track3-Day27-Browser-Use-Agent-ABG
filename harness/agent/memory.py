@@ -21,6 +21,8 @@ _DRAWER_DIGIT_RE = re.compile(
     r"(?:ngăn kệ số|chữ số đầu|mã ngăn|ngăn số)\s*[:\n\t ]+(\d)\b",
     re.IGNORECASE,
 )
+# Chữ của nút «Copy» nằm sát giá trị trong Khay ví nên innerText dính liền, vd. «TK-ABC-01Copy»
+_COPY_BUTTON_RE = re.compile(r"(?<=[A-Z0-9đ])Copy\b")
 _STAMP_RE = re.compile(r"\b(LC-\d{1,4})\b", re.IGNORECASE)
 _WHEEL_BTN_RE = re.compile(r"^Bánh số ([23]):\s*(tăng|giảm)$", re.IGNORECASE)
 
@@ -245,7 +247,8 @@ def update_memory(
 
     # 1. Trích dữ kiện bền từ Khay ví & Ngăn thẻ đồng
     if not is_cashier_form and not is_ledger_view and (has_wallet_cue or "tài khoản nhận" in norm_text or "mức cọc" in norm_text):
-        recv_m = _RECEIVER_LABEL_RE.search(text) or _RECEIVER_FALLBACK_RE.search(text)
+        wallet_text = _COPY_BUTTON_RE.sub(" ", text)
+        recv_m = _RECEIVER_LABEL_RE.search(wallet_text) or _RECEIVER_FALLBACK_RE.search(wallet_text)
         if recv_m:
             recv_val = recv_m.group(1).strip().upper()
             _put_verified(
@@ -259,7 +262,7 @@ def update_memory(
             )
             memory["wallet_receiver"] = recv_val
 
-        amt_m = _AMOUNT_RE.search(text)
+        amt_m = _AMOUNT_RE.search(wallet_text)
         if amt_m:
             raw_amt = amt_m.group(1).strip()
             norm_amt = re.sub(r"\D", "", raw_amt)
