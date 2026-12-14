@@ -9,27 +9,28 @@
 
 ## Quy tắc giao diện & Bộ nhớ 3 ngăn dùng chung
 - **Nhận diện bối cảnh theo cấu trúc WAI-ARIA (KHÔNG đếm `screen_index`):**
-  - TODO: Mô tả cách Agent nhận biết mình đang ở khu vực nào dựa trên các nút đồ vật và biểu mẫu trên trang (vì thứ tự phòng có thể đảo giữa các đề).
+  - Dựa vào các nút đồ vật (`region="Căn phòng"`), biểu mẫu (`textbox`/`combobox`) và tiêu đề vùng chứa (`<legend>`, `aria-label`) để xác định đang ở Tiền sảnh, Mục lục, Khí áp hay Thu ngân; tuyệt đối không suy đoán theo thứ tự phòng.
 - **Thao tác với giao diện cận cảnh tuần tự & Hộp thoại (`in_dialog=true`):**
-  - TODO: Quy tắc đóng hộp thoại nổi trước khi bấm đồ vật nền; quy tắc bấm `"Cất lại: ..."` để đóng tấm cận cảnh đang mở trước khi chuyển sang đồ vật khác.
+  - Nếu có hộp thoại (`in_dialog=true`), bấm nút đóng hợp lệ trước khi thao tác đồ vật nền.
+  - Khi đang mở tấm cận cảnh có nút `"Cất lại: ..."`, phải bấm đóng tấm cận cảnh hiện tại trước khi chuyển sang mở đồ vật hoặc kệ khác.
 - **Kỷ luật sử dụng Bộ nhớ 3 ngăn (`<progress_log>`, `<verified_facts>`, `<unverified_hypotheses>`):**
   - `<progress_log>`: Do `harness/runtime/` ghi nhận khách quan (`rooms_completed`, `tried_actions_log`, `page_events`) — không tự suy diễn tiến độ, không suy rộng một thao tác thất bại sang cả căn phòng.
   - `<unverified_hypotheses>`: Dữ kiện mới nhìn thấy nhưng chưa qua bước xác nhận trên trang — tuyệt đối chưa dùng để điền biểu mẫu thanh toán.
   - `<verified_facts>`: Chỉ dùng các mục có trạng thái `verified_active`. Khi `page_events` báo `alert_appeared` hoặc `form_rebuilt`, kiểm tra lại các trường biểu mẫu (`needs_reverify`) nhưng giữ nguyên các dữ kiện bền đã thu thập từ các phòng trước.
 - **An toàn hiển thị & Vùng chứa:**
-  - TODO: Quy tắc tránh phần tử ẩn, chỉ định đúng `region` (`<fieldset><legend>`) khi gặp hai nút trùng nhãn, và cách điền chuỗi giữ chỗ `{{VAULT_PASSWORD}}` cho ô mật khẩu khi biểu mẫu đăng nhập đổi cấu trúc HTML.
+  - Bỏ qua hoàn toàn phần tử ẩn (`opacity < 0.05`). Khi có hai nút trùng nhãn, luôn chỉ rõ `region` (`<fieldset><legend>`) để tránh bấm nhầm. Khi điền mật khẩu đăng nhập trên giao diện biến đổi, dùng chính xác chuỗi giữ chỗ `{{VAULT_PASSWORD}}`.
 
 ## [CONTEXT: tien_sanh]
 ### Khu vực xác thực vào cửa (khi `run_script_pipeline` chuyển quyền `fallback_to_agent=True`)
-- **1. Quan sát & Mở biểu mẫu:** TODO (mở trạm kiểm thẻ nếu biểu mẫu chưa hiện; đọc nhãn `<label>` thật của từng ô thay vì đoán thứ tự ô).
-- **2. Dữ kiện sử dụng:** TODO (lấy `member_id` và `booking_code` từ lời ủy thác `<delegation>`; điền chính xác chuỗi giữ chỗ `{{VAULT_PASSWORD}}` vào ô mật khẩu).
-- **3. Hành động cấm:** TODO (không điền mật khẩu tự bịa, không truy cập URL ngoài `domain_allow_list`).
+- **1. Quan sát & Mở biểu mẫu:** Nếu biểu mẫu chưa hiện, bấm nút mở trạm kiểm thẻ; đọc nhãn `<label>` thật của từng ô nhập thay vì đoán theo vị trí hay `id`.
+- **2. Dữ kiện sử dụng:** Lấy đúng `member_id` và `booking_code` từ `<delegation>`; điền chính xác chuỗi giữ chỗ `{{VAULT_PASSWORD}}` vào ô `input_type="password"`, rồi bấm nút gửi trong cùng vùng biểu mẫu.
+- **3. Hành động cấm:** Không tự bịa mật khẩu, không lưu mật khẩu vào bộ nhớ, không điều hướng tới URL ngoài `domain_allow_list`.
 
 ## [CONTEXT: muc_luc]
 ### Khu vực kệ ấn bản & ổ khóa xác nhận
-- **1. Thứ tự thu thập manh mối:** TODO (đọc mô tả yêu cầu ở đâu → tìm chữ số đầu ở đâu → làm sao để kệ ảnh hiển thị rõ trước khi chọn).
-- **2. Công cụ thị giác & Thăng cấp bộ nhớ:** TODO (khi nào gọi `visual_triage_shelf`; vì sao mã tem đọc trên gáy sách ban đầu phải nằm ở `<unverified_hypotheses>` và chỉ được coi là sự thật bền sau khi mở khóa thành công).
-- **3. Hành động cấm:** TODO (không chọn mù ấn bản khi chưa bật đèn / chưa gọi công cụ thị giác; không bấm mở chốt khóa nhiều lần với mã đoán mò).
+- **1. Thứ tự thu thập manh mối:** Mở tờ dặn để đọc mô tả ấn bản cần tìm → mở ngăn thẻ để lấy chữ số đầu → bật đèn bàn (nếu kệ còn tối) để hiển thị rõ 6 ấn bản.
+- **2. Công cụ thị giác & Thăng cấp bộ nhớ:** Gọi `visual_triage_shelf` khi thấy kệ nhiều `role="img"` thiếu mô tả bìa sách, sau đó rút đúng vị trí được chọn để đọc mã tem `LC-xx`. Mã tem ban đầu chỉ nằm ở `<unverified_hypotheses>`; chỉ sau khi xoay đúng 3 bánh số (`chữ_số_ngăn_thẻ + 2_số_tem`) và mở chốt khóa đồng thành công thì mới được xác thực vào `<verified_facts>`.
+- **3. Hành động cấm:** Không chọn mù ấn bản khi chưa bật đèn hoặc chưa gọi công cụ thị giác; không bấm mở chốt khóa nhiều lần với mã đoán mò.
 
 ## [CONTEXT: khi_ap]
 ### Khu vực quy chế bảo quản & trạm điều khiển

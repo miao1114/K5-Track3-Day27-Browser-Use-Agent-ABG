@@ -15,7 +15,7 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 ---
 
 - **Tên đội:** TODO
-- **Thành viên:** TODO *(khớp với `TEAM.md` ở gốc repo)*
+- **Thành viên:** Nguyễn Đức Minh, Nguyễn Trần Anh Khôi, Phan Nhật Trường *(khớp với `TEAM.md` ở gốc repo)*
 
 ## 1. Các lựa chọn kiến trúc của đội
 
@@ -25,8 +25,8 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 > Gợi ý: cách chờ DOM ổn định, luật nâng một giả thuyết thành dữ kiện đã xác thực, cách hạ trạng thái form khi trang báo lỗi.
 
-- **Quyết định:** TODO
-- **Đánh đổi:** TODO
+- **Quyết định:** `script_pipeline.py` kiểm tra đủ 4 selector tĩnh (`count == 1`, `is_visible`, `is_editable`/`is_enabled`) rồi mới điền Tiền sảnh ($0, < 1s), nếu thiếu lập tức trả `fallback_to_agent=True` không crash. `perception.py` lặp tối đa 3 lần chờ `wait_dom_settled` và kiểm tra `busy == False`, `pending_fetch == 0`, đồng thời lọc bỏ 100% phần tử có `opacity < 0.05`. `memory.py` tách rõ ngăn giả thuyết (`candidate_stamp` khi khóa chưa mở) và chỉ thăng cấp `selected_stamp` (`durability="durable"`, `channel="action_result"`) khi có bằng chứng mở khóa; khi `alert_appeared`/`form_rebuilt` bật, chỉ hạ trạng thái `ephemeral` sang `needs_reverify` và giữ nguyên mọi dữ kiện bền (`wallet_receiver`, `deposit_amount`, `selected_stamp`).
+- **Đánh đổi:** Giữ `script_pipeline.py` gọn theo selector tĩnh giúp không tốn chi phí duy trì nhánh đoán nhãn ở Tiền sảnh và đảm bảo an toàn fallback trên giao diện biến đổi (chấp nhận tốn vài bước LLM ở đề 2/đề ẩn). Chờ tối đa 3 vòng `wait_dom_settled` tăng nhẹ độ trễ quan sát (~150ms) nhưng đổi lại loại bỏ triệt để lỗi đọc DOM đang `aria-busy` hoặc bấm nhầm nút tàng hình.
 
 ### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
 
