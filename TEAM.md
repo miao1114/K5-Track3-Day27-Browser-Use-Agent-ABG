@@ -9,4 +9,4 @@
 |---|---|---|
 | Thành viên 1 | | |
 | Thành viên 2 | | |
-| Thành viên 3 | | |
+| Thành viên 3 |26ai.truongpn@vinuni.edu.vn | 2A202603459|
