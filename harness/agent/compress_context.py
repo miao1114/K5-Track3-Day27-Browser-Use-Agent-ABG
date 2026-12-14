@@ -1,38 +1,45 @@
-"""Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
+"""Nén JSON trình bày trong prompt mà không bỏ bằng chứng quan trọng."""
 from __future__ import annotations
 
+import json
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
 
 
-def compress_context(
-    snapshot: Snapshot,
-    route: Mapping[str, Any],
-    ctx: StepContext,
-    default_prompt: str,
-) -> str:
-    """Tinh gọn `default_prompt` trước khi `harness/runtime/runner.py` gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
-
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k CompressContext   # $0, kiểm kiểu trả về & giới hạn 60.000 ký tự
-
-    Bản nền đang chạy (Naive Baseline):
-      Trả nguyên vẹn `default_prompt` do `harness/runtime/runner.py` dựng sẵn. Chạy đúng 100% ngay phút đầu
-      nhưng mang đầy đủ toàn bộ token A11y và lịch sử bước cũ.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Phải trả chuỗi `str` không rỗng và `<= 60.000` ký tự (nếu trả sai kiểu / rỗng / quá dài / ném lỗi,
-        `harness/runtime/harness_hooks.py` sẽ tự cảnh báo và rơi an toàn về `default_prompt`).
-      - Không xóa mất các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`, danh sách `refs` hiện tại)
-        khiến mô hình mất thông tin hoặc bịa `ref`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cắt tỉa dòng A11y lặp nhiễu, rút gọn lịch sử hành động cũ chỉ giữ delta gần nhất, hoặc giữ nguyên
-      `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
-      thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
-    """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
-    _ = (snapshot, route, ctx)
-    return default_prompt
+def compress_context(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContext, default_prompt: str) -> str:
+    # Chỉ nén các vùng JSON có ranh giới xác định do runtime tạo; không sửa text trang.
+    result = default_prompt
+    for start, end in (("<delegation>\n", "\n</delegation>"),
+                       ("<progress_log>\n", "\n</progress_log>"),
+                       ("<verified_facts>\n", "\n</verified_facts>"),
+                       ("<route_and_tools>\n", "\n</route_and_tools>"),
+                       ("interactive_refs:\n", "\n</current_snapshot>")):
+        left = result.find(start)
+        if left < 0:
+            continue
+        left += len(start)
+        right = result.find(end, left)
+        if right < 0:
+            continue
+        try:
+            value = json.loads(result[left:right])
+        except (ValueError, TypeError):
+            continue
+        if start.startswith("<progress_log>") and isinstance(value, dict):
+            actions = value.get("tried_actions_log")
+            if isinstance(actions, list):
+                value["tried_actions_log"] = actions[-4:]
+        packed = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        result = result[:left] + packed + result[right:]
+    history = "Lịch sử hành động gần nhất trong phòng:\n"
+    before, marker, tail = result.partition(history)
+    if marker and "\n</room_context>" in tail:
+        lines, end, rest = tail.partition("\n</room_context>")
+        result = before + marker + "\n".join(lines.splitlines()[-5:]) + end + rest
+    if len(result) > 60000:
+        head, sep, refs = result.rpartition("\ninteractive_refs:\n")
+        if sep and len(refs) + len(sep) < 60000:
+            return head[:60000 - len(refs) - len(sep)] + sep + refs
+        return "Không đủ chỗ cho bằng chứng. Trả hành động wait."
+    return result if result.strip() else "Chưa có quan sát. Trả hành động wait."
