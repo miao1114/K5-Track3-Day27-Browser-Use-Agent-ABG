@@ -29,14 +29,25 @@ def compress_context(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepCont
         if start.startswith("<progress_log>") and isinstance(value, dict):
             actions = value.get("tried_actions_log")
             if isinstance(actions, list):
-                value["tried_actions_log"] = actions[-4:]
+                value["tried_actions_log"] = actions[-3:]
+        if start.startswith("interactive_refs") and isinstance(value, list):
+            # Chỉ bỏ nhãn lặp trong visible_text, giữ nguyên mọi ref, vùng và tùy chọn.
+            names = {row.get("name") for row in value if isinstance(row, dict)}
+            head, mark, body = result[:left].rpartition("\nvisible_text:\n")
+            if mark and body.endswith(start):
+                text = "\n".join(line for line in body[:-len(start)].splitlines()
+                                 if line.strip() and line.strip() not in names)
+                prefix = head + mark + text + "\n" + start
+                result = prefix + result[left:]
+                right += len(prefix) - left
+                left = len(prefix)
         packed = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         result = result[:left] + packed + result[right:]
     history = "Lịch sử hành động gần nhất trong phòng:\n"
     before, marker, tail = result.partition(history)
     if marker and "\n</room_context>" in tail:
         lines, end, rest = tail.partition("\n</room_context>")
-        result = before + marker + "\n".join(lines.splitlines()[-5:]) + end + rest
+        result = before + marker + "\n".join(lines.splitlines()[-3:]) + end + rest
     if len(result) > 60000:
         head, sep, refs = result.rpartition("\ninteractive_refs:\n")
         if sep and len(refs) + len(sep) < 60000:

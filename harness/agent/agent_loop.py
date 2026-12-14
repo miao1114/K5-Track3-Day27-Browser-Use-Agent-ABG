@@ -74,6 +74,67 @@ def _next_field(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | None:
             return {"type": "select_ref" if role == "combobox" else "fill_ref",
                     "ref": matches[0]["ref"], "field": field, "value": value,
                     "reason": "Điền dữ kiện đã xác thực vào trường còn thiếu"}
+    wallets = [r for r in refs if r.get("role") == "combobox"
+               and "nguồn ví" in r.get("name", "").casefold()]
+    if len(wallets) == 1 and not filled.get("wallet_source"):
+        options = [v for v in wallets[0].get("options", []) if v and not v.startswith("— Chọn")]
+        if len(options) == 1:
+            return {"type": "select_ref", "ref": wallets[0]["ref"], "value": options[0],
+                    "field": "wallet_source", "reason": "Chỉ có một nguồn ví khả dụng"}
+    return None
+
+
+def _navigate_room(snapshot: Snapshot, context: str, ctx: StepContext) -> dict[str, Any] | None:
+    """Chỉ tự mở đồ vật có nhãn duy nhất. Nhường model khi trạng thái không rõ."""
+    refs = snapshot.get("refs") or []
+    buttons = [r for r in refs if r.get("role") == "button"]
+    dialogs = [r for r in refs if r.get("in_dialog")]
+    if dialogs:
+        close = [r for r in buttons if r.get("in_dialog") and r.get("name") == "Đóng thông báo"]
+        if len(close) == 1:
+            return {"type": "click_ref", "ref": close[0]["ref"], "reason": "Đóng thông báo"}
+        return None
+    if snapshot.get("alerts") or any(r.get("role") in ("textbox", "combobox", "checkbox") for r in refs):
+        return None
+    paths = {
+        "khi_ap": ("Hồ sơ", "Bảng quy chế", "Trạm điều khiển"),
+        "muc_luc": ("Tờ dặn", "Ngăn thẻ", "Đèn bàn"),
+        "thu_ngan": ("Khay ví", "Máy thu ngân"),
+    }
+    path = paths.get(context)
+    if not path or any(r.get("role") == "img" for r in refs):
+        return None
+    memory = ctx.get("memory") or {}
+    log = memory.get("tried_actions_log") or []
+    seen = {a.get("fingerprint") for a in log if a.get("ok") and a.get("gate_verdict") == "ALLOW"}
+    facts = memory.get("verified_facts") or {}
+    closeups = [r for r in buttons if r.get("name", "").startswith("Cất lại:")]
+    if closeups:
+        if len(closeups) != 1:
+            return None
+        target = closeups[0]
+        title = target["name"].split(":", 1)[1].strip()
+        if not title.startswith(path[:-1]):
+            return None
+        if title.startswith("Ngăn thẻ"):
+            pull = [r for r in buttons if r.get("name") == "Kéo ngăn thẻ ra"]
+            if len(pull) == 1:
+                target = pull[0]
+            elif (facts.get("drawer_digit") or {}).get("status") != "verified_active":
+                return None
+        if title.startswith("Khay ví") and not all(
+            (facts.get(k) or {}).get("status") == "verified_active"
+            for k in ("wallet_receiver", "deposit_amount")
+        ):
+            return None
+        return {"type": "click_ref", "ref": target["ref"], "reason": "Thu thập manh mối"}
+    for prefix in path:
+        matches = [r for r in buttons if r.get("region") == "Căn phòng"
+                   and r.get("name", "").startswith(prefix)]
+        if len(matches) != 1 or not matches[0].get("fingerprint"):
+            return None
+        if matches[0]["fingerprint"] not in seen:
+            return {"type": "click_ref", "ref": matches[0]["ref"], "reason": "Mở " + prefix}
     return None
 
 
@@ -88,6 +149,10 @@ def run_agent_step(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContex
             return action
     if route.get("context_id") == "thu_ngan":
         action = _next_field(snapshot, ctx)
+        if action:
+            return action
+    if not ctx.get("consecutive_failures") and not ctx.get("weak_requested_upgrade"):
+        action = _navigate_room(snapshot, route.get("context_id") or "", ctx)
         if action:
             return action
     system = llm_tools["compose_system_prompt"](route.get("context_id"))

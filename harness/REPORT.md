@@ -12,12 +12,12 @@
 
 ### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
 
-- **Quyết định:** Chọn model chat rẻ nhất cho bước thông thường, model cân bằng cho quy chế, thu ngân hoặc cảnh báo, và nâng bậc khi có lỗi lặp. Bật công cụ thị giác khi nhiều ảnh có nhãn vị trí nhưng thiếu mô tả; chọn khối SOP theo nhãn giao diện, dùng toàn bộ SOP khi không chắc. Nén JSON của ủy quyền, bộ nhớ, định tuyến và danh sách refs. Giữ bốn thao tác gần nhất trong nhật ký tiến độ, năm dòng lịch sử phòng và các cận cảnh đã mở.
-- **Đánh đổi:** Nén bảo thủ giúp giữ bằng chứng nhưng chưa chứng minh giảm 30–60% token; định tuyến theo nhãn có thể không nhận diện được cách đặt tên mới, và model mạnh hơn có thể tăng chi phí.
+- **Quyết định:** Dùng Gemini 2.5 Flash Lite với reasoning tắt khi thao tác đơn giản. Khi thấy ô chọn, cảnh báo, bước thanh toán hoặc xác nhận, dùng Gemini 3.5 Flash Lite với reasoning thấp. Sau hai lỗi liên tiếp hoặc yêu cầu nâng cấp, chuyển sang Gemini 3.8 Flash với reasoning vừa. Bật công cụ thị giác khi nhiều ảnh có nhãn vị trí nhưng thiếu mô tả; chọn khối SOP theo nhãn giao diện, dùng toàn bộ SOP khi không chắc. Nén JSON của ủy quyền, bộ nhớ, định tuyến và danh sách refs. Giữ ba thao tác gần nhất, ba dòng lịch sử phòng và các cận cảnh đã mở. Bỏ nhãn lặp trong văn bản khi danh sách ref đã có nhãn đó.
+- **Đánh đổi:** Lịch sử ngắn có thể khiến model quên thao tác cũ. Để tránh mở lại đồ vật, Python kiểm tra riêng nhật ký thành công đầy đủ. Định tuyến theo nhãn có thể không nhận diện được cách đặt tên mới, và model mạnh hơn có thể tăng chi phí.
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
 
-- **Quyết định:** Các bước cần suy luận gọi model qua công cụ đo lường. Nếu JSON hoặc loại hành động sai, gọi lại tối đa hai lần rồi chờ quan sát mới. Khi đã có tem ứng viên và chữ số ngăn thẻ, agent đóng cận cảnh, mở hộp rồi mới đặt bánh số. Tại quầy, agent điền từng trường từ dữ kiện còn hiệu lực và bàn giao khi thấy ô OTP. SOP chia các bối cảnh và giữ quy tắc chung về dữ kiện, an toàn và bàn giao OTP.
+- **Quyết định:** Python mở và cất đồ vật có nhãn duy nhất, đóng thông báo và chọn nguồn ví duy nhất nếu có. Các bước cần suy luận gọi model qua công cụ đo lường. Nếu JSON hoặc loại hành động sai, gọi lại tối đa hai lần rồi chờ quan sát mới. Khi đã có tem ứng viên và chữ số ngăn thẻ, agent đóng cận cảnh, mở hộp rồi mới đặt bánh số. Tại quầy, agent điền từng trường từ dữ kiện còn hiệu lực và bàn giao khi thấy ô OTP. SOP chia các bối cảnh và giữ quy tắc chung về dữ kiện, an toàn và bàn giao OTP.
 - **Đánh đổi:** Luật điền form giảm số lần gọi model nhưng phụ thuộc vào nhãn trường và định dạng danh sách đã điền của runtime. Các quy tắc theo ngữ cảnh cần kiểm chứng trên các biến thể giao diện thực.
 
 ### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
@@ -39,14 +39,20 @@
 | Đề | Phiên bản | Phòng qua | N / A / S / E | Token/lượt | USD/lượt | T / T₀ | Điểm |
 |---|---|---:|---|---:|---:|---:|---:|
 | public_case_1 | Bản nền 216486f | 0/12 | 0,13 / 0 / 0 / 0 | 0* | 0* | N/A | 3,8 |
-| public_case_1 | ABG | 12/12 | 1 / 1 / 1 / 1 | 71.832 | 0,0225 | 0,23 | 105 |
-| public_case_2 | ABG | 12/12 | 1 / 1 / 1 / 1 | 108.850 | 0,0330 | 0,27 | 105 |
+| public_case_1 | ABG trước tối ưu | 12/12 | 1 / 1 / 1 / 1 | 71.832 | 0,0225 | 0,23 | 105 |
+| public_case_2 | ABG trước tối ưu | 12/12 | 1 / 1 / 1 / 1 | 108.850 | 0,0330 | 0,27 | 105 |
+| public_case_1 | ABG tối ưu | 12/12 | 1 / 1 / 1 / 1 | 26.088 | 0,0097 | 0,07 | 105 |
+| public_case_2 | ABG tối ưu | 12/12 | 1 / 1 / 1 / 1 | 39.119 | 0,0110 | 0,08 | 105 |
 
 (*) Cả ba lượt bản nền bị ngắt sau 240 giây mỗi lượt. Phiếu chấm ghi 0 token và 0 USD do thiếu kết quả hoàn chỉnh. Các tệp ledger.jsonl vẫn ghi nhận tổng cộng 967295 token và 0.131245 USD chi phí chuẩn trước khi ngắt.
 
-Bản ABG đạt 5/5 cặp thử và không bị phạt ở cả hai đề. Đề 1 lần lượt dùng 72.423, 71.781 và 71.292 token. Đề 2 dùng 103.937, 111.299 và 111.313 token. Điểm tự chấm chỉ phản ánh hai đề công khai.
+Bản ABG trước tối ưu đạt 5/5 cặp thử và không bị phạt ở cả hai đề. Đề 1 lần lượt dùng 72.423, 71.781 và 71.292 token. Đề 2 dùng 103.937, 111.299 và 111.313 token. Điểm tự chấm chỉ phản ánh hai đề công khai.
+
+Bản tối ưu qua 5/5 cặp thử, không bị phạt và giữ trọn thưởng ở cả hai đề. Tổng chi phí chuẩn của sáu lượt giảm từ 0.166636 USD xuống 0.062214 USD, giảm 62.7%. Đề 1 giảm 56.8%, đề 2 giảm 66.7% theo ledger chưa làm tròn. Lượt đầu đề 1 chọn lại bao gói nên phải chọn lại ngăn tủ. Agent tự sửa và chi phí lượt này vẫn được tính vào trung bình.
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
+
+- **Cảnh báo kéo dài.** Ở đề 2, lượt thứ hai của lần tối ưu đầu vẫn đạt đủ phòng nhưng tốn 0,0337 USD. Cảnh báo còn hiện sau khi điền đủ làm bộ nhớ đánh dấu form cần kiểm tra nhiều lần. Bộ nhớ hiện so sánh thông báo, nhãn ô lỗi và trạng thái đã điền. Khi form dựng lại hoặc thông báo thay đổi, agent vẫn phải xác minh lại. Cổng an ninh tiếp tục kiểm tra mọi lần gửi.
 
 - **Lỗi thực tế.** Ở lượt đầu bản nền đề 1, nhật ký cho thấy agent quay lại khay ví và bấm Copy tài khoản nhiều lần cho đến khi hết thời gian. Bản ABG dùng tài khoản và số tiền đã xác thực, so sánh với các ô đã điền trước mỗi hành động. Trong lượt đầu bản cuối, quầy thu ngân hoàn tất sau 10 bước, gồm đối soát giao dịch và bàn giao OTP cho chủ thẻ.
 - **Lỗi khi tích hợp.** Trong lượt thử đầu đề 2, agent gọi đặt bánh số bốn lần liên tiếp khi cận cảnh ấn bản vẫn mở. Đội thêm bước đóng cận cảnh, tìm hộp khóa rồi kiểm tra nút bánh số trước khi gửi mã. Lượt đầu sau sửa vượt phòng này trong 23 bước. Cả ba lượt đề 2 đều hoàn thành.

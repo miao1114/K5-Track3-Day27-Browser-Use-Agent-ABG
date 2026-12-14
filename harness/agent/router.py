@@ -35,11 +35,16 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     except (ValueError, TypeError):
         failures = 0
     escalate = failures >= 2 or bool(ctx.get("weak_requested_upgrade"))
-    risk = bool(snapshot.get("alerts")) or otp or context in ("khi_ap", "thu_ngan")
+    # Chọn theo điều khiển đang hiện, kể cả khi chưa nhận diện được phòng.
+    risk = (
+        bool(snapshot.get("alerts")) or otp or bool(ctx.get("submit_count"))
+        or any(r.get("aria_invalid") or r.get("role") in ("combobox", "checkbox") for r in refs)
+        or any(term in labels for term in ("thanh toán cọc", "biên lai", "xác nhận", "số tiền cọc"))
+    )
     model = "gemini-3.8-flash" if escalate else ("gemini-3.5-flash-lite" if risk else cheapest_chat_model())
     return {
         "model": model,
-        "reasoning_effort": "medium" if escalate else "low",
+        "reasoning_effort": "medium" if escalate else ("low" if risk else "none"),
         "max_output_tokens": None,
         "temperature": None,
         "send_image": visual,
