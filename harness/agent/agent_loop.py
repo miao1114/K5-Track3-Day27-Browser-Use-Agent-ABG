@@ -44,9 +44,8 @@ def _pick_vision_slot(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | 
     facts = memory.get("verified_facts") or {}
     if "selected_stamp" in facts:
         return None
-    if any(isinstance(h, Mapping) and h.get("key") == "candidate_stamp"
-           for h in (memory.get("unverified_hypotheses") or [])):
-        return None
+    candidate = next((h.get("value") for h in memory.get("unverified_hypotheses") or []
+                      if isinstance(h, Mapping) and h.get("key") == "candidate_stamp"), None)
     prompt = str(ctx.get("compressed_prompt") or "")
     block = prompt.partition("<route_and_tools>")[2].partition("</route_and_tools>")[0]
     try:
@@ -55,6 +54,36 @@ def _pick_vision_slot(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | 
         return None
     if not isinstance(tools, dict):
         return None
+    # Chỉ loại tem khi trang bác đúng tổ hợp đã ghép từ hai manh mối.
+    digit = facts.get("drawer_digit") or {}
+    code = str(digit.get("value")) + str(candidate).removeprefix("LC-")
+    log = memory.get("tried_actions_log") or []
+    last = log[-1] if log else {}
+    alerts = " ".join(snapshot.get("alerts") or []).casefold()
+    rejected = ctx.get("_rejected_stamp")
+    if (last.get("ok") and last.get("name", "").startswith("Mở chốt")
+            and digit.get("status") == "verified_active" and re.fullmatch("[0-9]{3}", code)
+            and "-".join(code) in alerts and "chưa bật" in alerts):
+        if rejected:
+            return {"type": "done", "reason": "Hai kết quả thị giác đều bị từ chối, không đoán mã"}
+        ctx["_rejected_stamp"] = rejected = candidate
+        ctx["_rejected_slot"] = tools.get("vision_shelf_result")
+    if candidate and candidate != rejected:
+        return None
+    if rejected and tools.get("vision_shelf_result") == ctx.get("_rejected_slot"):
+        refs = snapshot.get("refs") or []
+        close = [r for r in refs if r.get("role") == "button" and r.get("name", "").startswith("Cất lại:")]
+        if len(close) == 1:
+            return {"type": "click_ref", "ref": close[0]["ref"], "reason": "Đóng hộp để đọc lại kệ"}
+        if close or not tools.get("use_visual_decision") or ctx.get("_shelf_rechecked"):
+            return {"type": "done", "reason": "Chưa tìm được ấn bản khác có bằng chứng phù hợp"}
+        ctx["_shelf_rechecked"] = True
+        action = {"type": "visual_triage_shelf", "reason": "Đối chiếu lại sau khi trang từ chối mã"}
+        note = re.search(r"(?:lấy giúp|nhờ bạn|rút giúp|tìm giúp)[^\n]*:\s*(.+)", prompt, re.I)
+        slot_match = _SLOT_RE.match(str(ctx.get("_rejected_slot") or ""))
+        if note and slot_match:
+            action["query"] = note[1] + " Loại vị trí " + slot_match[1] + " vì mã tem đã bị từ chối."
+        return action
     if (tools.get("visual_triage_shelf_available") is True
             and (facts.get("drawer_digit") or {}).get("status") == "verified_active"
             and not snapshot.get("alerts")
@@ -100,12 +129,16 @@ def _prepare_lock(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | None
     memory = ctx.get("memory") or {}
     facts = memory.get("verified_facts") or {}
     drawer = facts.get("drawer_digit") or {}
-    if drawer.get("status") != "verified_active" or snapshot.get("alerts"):
+    if drawer.get("status") != "verified_active":
+        return None
+    if snapshot.get("alerts") and not ctx.get("_rejected_stamp"):
         return None
     stamps = {str(h.get("value")) for h in memory.get("unverified_hypotheses") or []
               if isinstance(h, Mapping) and h.get("key") == "candidate_stamp"}
     if len(stamps) != 1 or "selected_stamp" in facts:
         return None
+    if ctx.get("_rejected_stamp") in stamps:
+        return {"type": "done", "reason": "Không thử lại mã tem đã bị từ chối"}
     stamp = re.fullmatch(r"LC-([0-9]{2})", stamps.pop())
     digit = str(drawer.get("value"))
     if not stamp or not re.fullmatch("[0-9]", digit):

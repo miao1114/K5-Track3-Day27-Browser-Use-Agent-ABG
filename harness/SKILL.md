@@ -14,7 +14,7 @@
 
 ## [CONTEXT: muc_luc]
 - Thứ tự: mở tờ dặn đọc yêu cầu → mở ngăn thẻ lấy chữ số đầu → bật đèn bàn nếu kệ tối.
-- Thấy kệ nhiều `role="img"` thiếu mô tả thì gọi `visual_triage_shelf` (chỉ 1 lần; có `vision_shelf_result` thì bấm đúng vị trí đó để đọc mã tem `LC-xx`).
+- Khi kệ sáng, gọi `visual_triage_shelf` rồi chọn đúng `vision_shelf_result` để đọc tem. Nếu trang bác đúng tổ hợp từ ngăn thẻ và tem, đóng hộp và đối chiếu ảnh thêm một lần. Không thử lại tem bị bác hoặc đoán vị trí khác.
 - `LC-xx` ban đầu ở `<unverified_hypotheses>`; mở hộp khóa, dùng `set_lock_wheels` với 3 chữ số (`chữ_số_ngăn_thẻ + 2_số_tem`), rồi bấm mở chốt. Cấm chọn mù hoặc bấm mở khóa nhiều lần với mã đoán mò.
 
 ## [CONTEXT: khi_ap]
